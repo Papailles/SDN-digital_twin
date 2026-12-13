@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDN Digital Twin</title>
+<style>
+:root {
+  --bg: #fbfbfa; --ink: #1a1a1a; --muted: #6b6b6b; --rule: #d9d9d6; --faint: #efefec;
+  --idle: #b4b4b0; --load: #1f5f8b; --bad: #c0392b; --warn: #b8620b; --good: #2d7a3e;
+  --mono: ui-monospace, "JetBrains Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 14px/1.4 "IBM Plex Sans", "Source Sans 3", "Noto Sans", "DejaVu Sans", sans-serif; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 22px;
+  padding: 12px 20px 10px; border-bottom: 2px solid var(--ink); }
+h1 { font-size: 16px; margin: 0; font-weight: 700; }
+.status { font-family: var(--mono); font-size: 12.5px; color: var(--muted); }
+.status b { font-weight: 600; color: var(--ink); }
+.status.good b { color: var(--good); } .status.warn b { color: var(--warn); } .status.bad b { color: var(--bad); }
+.spacer { flex: 1; }
+button { font: inherit; font-size: 13px; border: 1px solid var(--ink); background: var(--bg);
+  color: var(--ink); padding: 4px 12px; border-radius: 2px; cursor: pointer; }
+button:hover { background: var(--faint); }
+button.paused { background: var(--warn); border-color: var(--warn); color: #fff; }
+main { padding: 0 20px 28px; max-width: 1500px; margin: 0 auto; }
+.twins { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--rule); }
+.twins > div + div { border-left: 1px solid var(--rule); padding-left: 18px; }
+.twins > div:first-child { padding-right: 18px; }
+.tables { display: grid; grid-template-columns: 3fr 2fr; gap: 0 36px; }
+@media (max-width: 900px) { .twins, .tables { grid-template-columns: 1fr; }
+  .twins > div + div { border-left: 0; padding-left: 0; } }
+h2 { font-size: 14px; margin: 18px 0 6px; font-weight: 700; }
+h2 .sub { font-weight: 400; color: var(--muted); margin-left: 6px; }
+.hint { font-size: 12.5px; color: var(--muted); min-height: 18px; }
+.hint.active { color: var(--warn); }
+svg.graph { width: 100%; height: 360px; display: block; }
+svg text { font-family: var(--mono); font-size: 11px; }   /* no fill here: CSS would override the fill attributes */
+svg .lbl { fill: var(--muted); }
+svg .clickable { cursor: pointer; }
+svg .clickable:hover .hit { stroke: var(--warn); stroke-opacity: .2; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 4px 10px 4px 0; border-bottom: 1px solid var(--faint); white-space: nowrap; }
+th { color: var(--muted); font-weight: 400; font-size: 12px; border-bottom-color: var(--rule); }
+td.num, th.num { text-align: right; }
+td.num, .mono { font-family: var(--mono); font-size: 12px; }
+.scroll { overflow-x: auto; }
+.up { color: var(--muted); } .down { color: var(--bad); font-weight: 600; } .warn { color: var(--warn); font-weight: 600; }
+.empty { color: var(--muted); padding: 4px 0; }
+.log { max-height: 300px; overflow-y: auto; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12px; color: var(--muted); padding: 8px 0 0; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { display: inline-block; width: 20px; height: 0; border-top: 2px solid var(--idle); }
+.legend i.down { border-top: 2px dashed var(--bad); }
+.legend i.load { border-top: 5px solid var(--load); }
+.legend i.ghost { border-top: 2px dashed var(--warn); }
+#err { color: var(--bad); font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>SDN Digital Twin</h1>
+  <span id="syncStatus" class="status">connecting…</span>
+  <span id="diffStatus" class="status"></span>
+  <span id="replayStatus" class="status"></span>
+  <span id="err"></span>
+  <span class="spacer"></span>
+  <button id="toggle">Pause sync</button>
+</header>
+<main>
+  <div class="legend">
+    <span><i></i>link up</span><span><i class="down"></i>link down</span>
+    <span><i class="load"></i>traffic (thicker = more)</span>
+    <span><i class="ghost"></i>in the PT, not yet in the DT</span>
+  </div>
+  <section class="twins">
+    <div><h2>Physical twin</h2>
+      <div class="hint" id="ptHint"></div>
+      <svg id="ptGraph" class="graph"></svg></div>
+    <div><h2>Digital twin</h2>
+      <div class="hint" id="dtHint"></div>
+      <svg id="dtGraph" class="graph"></svg></div>
+  </section>
+  <section class="tables">
+    <div>
+      <h2>Traffic per host pair</h2>
+      <div class="scroll" id="flows"></div>
+      <h2>Links<span class="sub">load a→b / b→a</span></h2>
+      <div class="scroll" id="links"></div>
+    </div>
+    <div>
+      <h2>Pending differences</h2>
+      <div id="diff"></div>
+      <h2>Sync log</h2>
+      <div class="log" id="log"></div>
+    </div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+let state = null, pos = {}, layoutSig = "";
+
+function fmtBps(v) {
+  if (v === null || v === undefined) return "–";
+  for (const [u, d] of [["G", 1e9], ["M", 1e6], ["k", 1e3]]) if (v >= d) return (v / d).toFixed(1) + u;
+  return v.toFixed(0);
+}
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
+/* ---------- layout: one force-directed layout shared by both twins ---------- */
+function layout(nodes, edges) {
+  const sig = nodes.map((n) => n.id).sort().join(",") + "|" + edges.map((e) => e.join("~")).sort().join(",");
+  if (sig === layoutSig) return;
+  layoutSig = sig;
+  const nb = {};
+  edges.forEach(([a, b]) => { (nb[a] = nb[a] || []).push(b); (nb[b] = nb[b] || []).push(a); });
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5;
+  nodes.forEach((n, i) => {
+    if (pos[n.id]) return;
+    const anchor = (nb[n.id] || []).find((m) => pos[m]);
+    pos[n.id] = anchor ? {x: pos[anchor].x + rnd() * 80, y: pos[anchor].y + rnd() * 80}
+                       : {x: Math.cos(i) * 200 + rnd() * 20, y: Math.sin(i) * 200 + rnd() * 20};
+  });
+  Object.keys(pos).forEach((k) => { if (!nodes.find((n) => n.id === k)) delete pos[k]; });
+  const kind = Object.fromEntries(nodes.map((n) => [n.id, n.kind]));
+  for (let it = 0, T = 30; it < 300; it++, T *= 0.985) {
+    const f = Object.fromEntries(nodes.map((n) => [n.id, {x: 0, y: 0}]));
+    for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+      const a = pos[nodes[i].id], b = pos[nodes[j].id];
+      let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy + 0.01, d = Math.sqrt(d2);
+      const rep = 9000 / d2;
+      f[nodes[i].id].x += dx / d * rep; f[nodes[i].id].y += dy / d * rep;
+      f[nodes[j].id].x -= dx / d * rep; f[nodes[j].id].y -= dy / d * rep;
+    }
+    edges.forEach(([a, b]) => {
+      const L = (kind[a] === "host" || kind[b] === "host") ? 60 : 150;
+      const pa = pos[a], pb = pos[b], dx = pb.x - pa.x, dy = pb.y - pa.y, d = Math.hypot(dx, dy) + 0.01;
+      const s = (d - L) * 0.08;
+      f[a].x += dx / d * s; f[a].y += dy / d * s; f[b].x -= dx / d * s; f[b].y -= dy / d * s;
+    });
+    nodes.forEach((n) => {
+      const p = pos[n.id], v = f[n.id];
+      v.x -= p.x * 0.01; v.y -= p.y * 0.01;                      // gravity
+      const m = Math.hypot(v.x, v.y);
+      if (m > T) { v.x *= T / m; v.y *= T / m; }
+      p.x += v.x; p.y += v.y;
+    });
+  }
+}
+
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+
+/* ---------- drawing one twin ---------- */
+function draw(svg, topo, other, isTwin) {
+  svg.innerHTML = "";
+  const W = svg.clientWidth || 600, H = svg.clientHeight || 380;
+  const ids = Object.keys(pos);
+  if (!ids.length) return;
+  const xs = ids.map((k) => pos[k].x), ys = ids.map((k) => pos[k].y);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const sc = Math.min((W - 90) / Math.max(maxX - minX, 1), (H - 70) / Math.max(maxY - minY, 1), 1.6);
+  const P = (id) => ({x: W / 2 + (pos[id].x - (minX + maxX) / 2) * sc, y: H / 2 + (pos[id].y - (minY + maxY) / 2) * sc});
+  const css = getComputedStyle(document.documentElement);
+  const C = (v) => css.getPropertyValue(v).trim();
+  const gLinks = el("g", {}, svg), gNodes = el("g", {}, svg);
+  const otherLinks = Object.fromEntries(other.links.map((l) => [l.key, l]));
+  const present = new Set([...topo.switches.map((s) => s.id), ...topo.hosts.map((h) => h.id)]);
+
+  function line(a, b, opts) {
+    const g = el("g", opts.click ? {class: "clickable"} : {}, gLinks);
+    const pa = P(a), pb = P(b);
+    if (opts.click) {
+      el("line", {x1: pa.x, y1: pa.y, x2: pb.x, y2: pb.y, class: "hit", stroke: "transparent", "stroke-width": 16}, g);
+      g.addEventListener("click", opts.click);
+      const t = el("title", {}, g); t.textContent = opts.title;
+    }
+    if (opts.halo) el("line", {x1: pa.x, y1: pa.y, x2: pb.x, y2: pb.y, stroke: C("--warn"), "stroke-opacity": .3, "stroke-width": opts.w + 8}, g);
+    el("line", {x1: pa.x, y1: pa.y, x2: pb.x, y2: pb.y, stroke: opts.color, "stroke-width": opts.w,
+                "stroke-dasharray": opts.dash || "", "pointer-events": "none"}, g);
+  }
+
+  topo.links.forEach((l) => {
+    const load = (state.load[l.key] || {})[isTwin ? "dt" : "pt"];
+    const mbps = load ? Math.max(load[0], load[1]) / 1e6 : 0;
+    const w = l.up ? 2 + Math.min(9, mbps * 1.2) : 2;
+    const color = !l.up ? C("--bad") : (mbps > 0.05 ? C("--load") : C("--idle"));
+    const ref = otherLinks[l.key];
+    const opts = {w, color, dash: l.up ? "" : "6 5", halo: isTwin && ref && ref.up !== l.up};
+    if (isTwin) {
+      opts.title = state.status.paused ? `Click to take this link ${l.up ? "down" : "up"} in the twin only`
+                                       : "Pause the sync to run what-if changes";
+      opts.click = () => whatIf(l);
+    }
+    line(l.a, l.b, opts);
+  });
+  if (isTwin) {                       // PT links the twin does not have (yet)
+    const mine = new Set(topo.links.map((l) => l.key));
+    other.links.filter((l) => !mine.has(l.key) && pos[l.a] && pos[l.b])
+      .forEach((l) => line(l.a, l.b, {w: 2, color: C("--warn"), dash: "4 4"}));
+    other.hosts.filter((h) => !present.has(h.id) && pos[h.id] && pos[h.sw])
+      .forEach((h) => line(h.id, h.sw, {w: 1.5, color: C("--warn"), dash: "4 4"}));
+  }
+  topo.hosts.forEach((h) => {
+    if (!pos[h.sw]) return;
+    line(h.id, h.sw, {w: 1, color: h.up ? C("--idle") : C("--bad"), dash: h.up ? "" : "5 4"});
+  });
+
+  const nodes = [...topo.switches.map((s) => ({...s, kind: "sw"})), ...topo.hosts.map((h) => ({...h, kind: "host"}))];
+  if (isTwin) {                       // ghosts of PT nodes missing in the twin
+    other.switches.filter((s) => !present.has(s.id)).forEach((s) => nodes.push({...s, kind: "sw", ghost: true}));
+    other.hosts.filter((h) => !present.has(h.id)).forEach((h) => nodes.push({...h, kind: "host", ghost: true}));
+  }
+  nodes.forEach((n) => {
+    if (!pos[n.id]) return;
+    const p = P(n.id), g = el("g", {opacity: n.ghost ? 0.45 : 1}, gNodes);
+    const tip = el("title", {}, g);
+    if (n.kind === "sw") {
+      el("rect", {x: p.x - 18, y: p.y - 11, width: 36, height: 22,
+                  fill: C("--bg"), stroke: n.ghost ? C("--warn") : C("--ink"), "stroke-width": 1.5,
+                  "stroke-dasharray": n.ghost ? "4 3" : ""}, g);
+      const t = el("text", {x: p.x, y: p.y + 4, "text-anchor": "middle",
+                            fill: n.ghost ? C("--warn") : C("--ink")}, g);
+      t.textContent = n.name;
+      tip.textContent = `${n.name} · dpid ${n.dpid}`;
+    } else {
+      el("circle", {cx: p.x, cy: p.y, r: 5, fill: n.ghost ? C("--bg") : C("--ink"),
+                    stroke: n.ghost ? C("--warn") : C("--ink"), "stroke-width": 1.5,
+                    "stroke-dasharray": n.ghost ? "2 2" : ""}, g);
+      const t = el("text", {x: p.x, y: p.y + 18, "text-anchor": "middle", class: "lbl"}, g);
+      t.textContent = n.name;
+      tip.textContent = `${n.name} · ${n.ip} · ${n.mac}`;
+    }
+  });
+}
+
+/* ---------- tables ---------- */
+function linkName(key) {
+  const names = Object.fromEntries(state.pt.switches.map((s) => [s.dpid, s.name]));
+  return key.split("-").map((e) => { const [d, p] = e.split(":"); return (names[d] || "dpid" + d) + ":" + p; }).join(" – ");
+}
+const stateTag = (l) => !l ? '<span class="warn">missing</span>'
+  : l.up ? '<span class="up">up</span>' : '<span class="down">down</span>';
+
+function tables() {
+  const s = state;
+  $("diff").innerHTML = s.diff.length
+    ? "<table><tr><th>Operation</th><th>Target</th></tr>" + s.diff.map((d) =>
+        `<tr><td class="mono warn">${esc(d.kind)}</td><td class="mono">${esc(d.text)}</td></tr>`).join("") + "</table>"
+    : '<div class="empty">None: the twin matches the PT.</div>';
+
+  const pt = Object.fromEntries(s.pt.links.map((l) => [l.key, l]));
+  const dt = Object.fromEntries(s.dt.links.map((l) => [l.key, l]));
+  const keys = [...new Set([...Object.keys(pt), ...Object.keys(dt)])].sort();
+  const pair = (v) => v ? `${fmtBps(v[0])} / ${fmtBps(v[1])}` : "–";
+  $("links").innerHTML = keys.length ? "<table><tr><th>Link</th><th>PT</th><th>DT</th><th class=num>Load PT</th><th class=num>Load DT</th></tr>" +
+    keys.map((k) => {
+      const ld = s.load[k] || {};
+      return `<tr><td>${esc(linkName(k))}</td><td>${stateTag(pt[k])}</td><td>${stateTag(dt[k])}</td>
+        <td class=num>${pair(ld.pt)}</td><td class=num>${pair(ld.dt)}</td></tr>`;
+    }).join("") + "</table>" : '<div class="empty">No links yet</div>';
+
+  $("flows").innerHTML = s.flows.length
+    ? "<table><tr><th>Source → destination</th><th class=num>PT</th><th class=num>DT</th><th>Replayed</th></tr>" +
+      s.flows.map((f) => `<tr><td>${esc(f.src)} → ${esc(f.dst)}</td><td class=num>${fmtBps(f.pt)}</td>
+        <td class=num>${fmtBps(f.dt)}</td><td>${f.replayed ? "yes" : '<span class="up">no</span>'}</td></tr>`).join("") + "</table>"
+    : '<div class="empty">No traffic. Try <span class="mono">udpflow h1 h3 5</span> in physical&gt;</div>';
+
+  $("log").innerHTML = s.history.length
+    ? "<table>" + s.history.map((h) => `<tr><td class="mono">${new Date(h.t * 1000).toLocaleTimeString()}</td>
+        <td class="mono ${h.error ? "down" : ""}">${esc(h.kind)}</td>
+        <td class="mono">${esc(h.text)}${h.error ? " — " + esc(h.error) : ""}</td></tr>`).join("") + "</table>"
+    : '<div class="empty">Nothing since the twin was generated.</div>';
+}
+
+/* ---------- header ---------- */
+function header() {
+  const st = state.status;
+  const field = (id, cls, label, value) => { $(id).className = "status " + cls; $(id).innerHTML = `${label} <b>${esc(value)}</b>`; };
+  if (st.error) field("syncStatus", "bad", "sync", "PT unreachable");
+  else if (st.paused) field("syncStatus", "warn", "sync", "paused (what-if)");
+  else field("syncStatus", "good", "sync", `running, cycle ${st.cycles}`);
+  field("diffStatus", state.diff.length ? "warn" : "", "differences", state.diff.length);
+  field("replayStatus", "", "replayed flows", st.replays);
+  $("ptHint").textContent = st.pt_summary;
+  $("toggle").textContent = st.paused ? "Resume sync" : "Pause sync";
+  $("toggle").className = st.paused ? "paused" : "";
+  $("dtHint").textContent = st.dt_summary + (st.paused ? " · what-if: click a link to toggle it in the twin only" : "");
+  $("dtHint").className = "hint" + (st.paused ? " active" : "");
+}
+
+function render() {
+  const nodes = [], edges = [], seen = new Set();
+  for (const t of [state.pt, state.dt]) {
+    t.switches.forEach((s) => { if (!seen.has(s.id)) { seen.add(s.id); nodes.push({id: s.id, kind: "sw"}); } });
+    t.hosts.forEach((h) => { if (!seen.has(h.id)) { seen.add(h.id); nodes.push({id: h.id, kind: "host"}); } edges.push([h.id, h.sw]); });
+    t.links.forEach((l) => edges.push([l.a, l.b]));
+  }
+  const uniq = [...new Map(edges.filter(([a, b]) => seen.has(a) && seen.has(b)).map((e) => [e.join("~"), e])).values()];
+  layout(nodes, uniq);
+  header();
+  draw($("ptGraph"), state.pt, state.dt, false);
+  draw($("dtGraph"), state.dt, state.pt, true);
+  tables();
+}
+
+async function post(path, body) {
+  const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+async function whatIf(link) {
+  if (!state.status.paused) { $("err").textContent = "Pause the sync first: what-if changes only the twin"; return; }
+  try { await post("/api/whatif/link", {key: link.key, up: !link.up}); $("err").textContent = ""; refresh(); }
+  catch (e) { $("err").textContent = e.message; }
+}
+$("toggle").addEventListener("click", async () => {
+  try { await post(state && state.status.paused ? "/api/resume" : "/api/pause"); refresh(); }
+  catch (e) { $("err").textContent = e.message; }
+});
+
+async function refresh() {
+  try {
+    const r = await fetch("/api/state");
+    state = await r.json();
+    if ($("err").textContent.startsWith("Dashboard")) $("err").textContent = "";
+    render();
+  } catch (e) {
+    $("err").textContent = "Dashboard lost contact with dt_manager";
+  }
+}
+refresh();
+setInterval(refresh, 1000);
+window.addEventListener("resize", () => state && render());
+</script>
+</body>
+</html>
